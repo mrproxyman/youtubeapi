@@ -25,8 +25,48 @@ def search_youtube():
     if not query:
         return jsonify({"error": "Missing query parameter 'q'"}), 400
 
-    search_target = query if query.startswith("http") else f"ytsearch5:{query}"
+    # Build your Render base URL dynamically (e.g., https://onrender.com)
+    base_url = request.host_url.replace("http://", "https://")
 
+    # Fast keyword search without solving 5 JS challenges at once
+    if not query.startswith("http"):
+        ydl_opts = {
+            "quiet": True,
+            "extract_flat": True,
+            "noplaylist": True,
+        }
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(f"ytsearch5:{query}", download=False)
+                results = []
+                for entry in info.get("entries", []):
+                    if not entry:
+                        continue
+                    vid_id = entry.get("id", "")
+                    thumbnails = entry.get("thumbnails") or []
+                    thumb_url = thumbnails[-1].get("url", "") if thumbnails else ""
+                    results.append({
+                        "title": entry.get("title", "Untitled"),
+                        "thumbnail": thumb_url,
+                        "duration": entry.get("duration_string", ""),
+                        "stream_url": f"{base_url}watch?v={vid_id}",
+                    })
+                return jsonify({"results": results})
+        except Exception as e:
+            return jsonify({"error": str(e)}), 500
+
+    # Direct URL pasted: extract single video stream
+    return extract_single_stream(query, as_json=True)
+
+@app.route("/watch", methods=["GET"])
+def watch_video():
+    vid_id = request.args.get("v", "").strip()
+    if not vid_id:
+        return "Missing video ID", 400
+    # Pass just the 11-character video ID directly to yt-dlp (no URL needed)
+    return extract_single_stream(vid_id, as_json=False)
+
+def extract_single_stream(target, as_json=True):
     ydl_opts = {
         "quiet": True,
         "format": "best[height<=720][ext=mp4]/best[height<=720]",
@@ -34,22 +74,21 @@ def search_youtube():
         "remote_components": ["ejs:github"],
         "noplaylist": True,
     }
-
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(search_target, download=False)
-            entries = info.get("entries", [info])
-            results = []
-            for entry in entries:
-                if not entry:
-                    continue
-                results.append({
-                    "title": entry.get("title", "Untitled"),
-                    "thumbnail": entry.get("thumbnail", ""),
-                    "duration": entry.get("duration_string", ""),
-                    "stream_url": entry.get("url", ""),
-                    "webpage_url": entry.get("webpage_url", ""),
-                })
-            return jsonify({"results": results})
+            info = ydl.extract_info(target, download=False)
+            stream_url = info.get("url", "")
+            if not as_json:
+                return redirect(stream_url, code=302)
+            return jsonify({
+                "results": [{
+                    "title": info.get("title", "Untitled"),
+                    "thumbnail": info.get("thumbnail", ""),
+                    "duration": info.get("duration_string", ""),
+                    "stream_url": stream_url,
+                }]
+            })
     except Exception as e:
+        if not as_json:
+            return f"Extraction error: {str(e)}", 500
         return jsonify({"error": str(e)}), 500
